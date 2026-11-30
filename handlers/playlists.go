@@ -54,6 +54,10 @@ func (h *PlaylistHandler) List(c *gin.Context) {
 		ID         uuid.UUID `json:"id"`
 		Name       string    `json:"name"`
 		Source     string    `json:"source"`
+		ImageURL   *string   `json:"imageUrl"`
+		OwnerName  *string   `json:"ownerName"`
+		OwnerID    *string   `json:"-"`
+		IsOwner    bool      `json:"isOwner"`
 		TrackCount int64     `json:"trackCount"`
 		CreatedAt  time.Time `json:"createdAt"`
 	}
@@ -61,14 +65,20 @@ func (h *PlaylistHandler) List(c *gin.Context) {
 	results := make([]Result, 0)
 
 	if err := h.DB.Table("playlists").
-		Select("playlists.id, playlists.name, playlists.source, playlists.created_at, COUNT(playlist_tracks.track_id) as track_count").
+		Select("playlists.id, playlists.name, playlists.source, playlists.image_url, playlists.owner_name, playlists.owner_id, playlists.created_at, COUNT(playlist_tracks.track_id) as track_count").
 		Joins("LEFT JOIN playlist_tracks ON playlist_tracks.playlist_id = playlists.id").
 		Where("playlists.user_id = ?", userID).
 		Group("playlists.id").
-		Order("playlists.created_at DESC").
+		// Most recently added-to first. created_at is when we first saw the playlist, not when it was made.
+		Order("MAX(playlist_tracks.added_at) DESC NULLS LAST, playlists.created_at DESC").
 		Scan(&results).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch playlists"})
 		return
+	}
+
+	providerIDs := h.providerUserIDs(userID)
+	for i := range results {
+		results[i].IsOwner = isOwnedBy(results[i].OwnerID, providerIDs)
 	}
 
 	utils.RespondList(c, results)
@@ -131,8 +141,16 @@ func (h *PlaylistHandler) Get(c *gin.Context) {
 	}
 
 	utils.RespondOne(c, gin.H{
-		"playlist": playlist,
-		"tracks":   tracks,
+		"playlist": gin.H{
+			"id":        playlist.ID,
+			"name":      playlist.Name,
+			"source":    playlist.Source,
+			"imageUrl":  playlist.ImageURL,
+			"ownerName": playlist.OwnerName,
+			"isOwner":   isOwnedBy(playlist.OwnerID, h.providerUserIDs(userID)),
+			"createdAt": playlist.CreatedAt,
+		},
+		"tracks": tracks,
 	})
 }
 
@@ -237,6 +255,26 @@ func (h *PlaylistHandler) Delete(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
+}
+
+// providerUserIDs returns the user's IDs on each linked provider, e.g. their Spotify user ID.
+func (h *PlaylistHandler) providerUserIDs(userID uuid.UUID) map[string]bool {
+	var ids []string
+	h.DB.Model(&models.ProviderAccount{}).
+		Where("user_id = ?", userID).
+		Pluck("provider_user_id", &ids)
+
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
+}
+
+// isOwnedBy reports whether a playlist belongs to the user. Playlists created here have no
+// provider owner and always belong to the user; synced ones must match a linked account.
+func isOwnedBy(ownerID *string, providerUserIDs map[string]bool) bool {
+	return ownerID == nil || providerUserIDs[*ownerID]
 }
 
 func normalize(input string) string {

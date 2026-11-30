@@ -119,6 +119,9 @@ type Playlist struct {
 	Source      string    `gorm:"not null"`
 	ExternalID  *string
 	SyncVersion *string // provider's change marker; skip the playlist when unchanged
+	ImageURL    *string
+	OwnerName   *string
+	OwnerID     *string // provider's owner ID; nil for playlists created here
 	CreatedAt   time.Time
 
 	User User `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE"`

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -25,11 +26,14 @@ func (h *TasteHandler) TopArtists(c *gin.Context) {
 	timeRange := c.Query("time_range") // reserved for future use
 	_ = timeRange
 
+	limit, offset := pagination(c)
+
 	type Result struct {
 		ID        uuid.UUID `json:"id"`
 		Name      string    `json:"name"`
 		PlayCount int       `json:"play_count"`
 		Source    string    `json:"source"`
+		Genres    []string  `json:"genres" gorm:"-"`
 	}
 
 	results := make([]Result, 0)
@@ -43,13 +47,35 @@ func (h *TasteHandler) TopArtists(c *gin.Context) {
 		`).
 		Joins("JOIN artists ON artists.id = user_artists.artist_id").
 		Where("user_artists.user_id = ?", userID).
-		Order("user_artists.play_count DESC").
-		Limit(10).
+		Order("user_artists.play_count DESC, artists.id").
+		Limit(limit).
+		Offset(offset).
 		Scan(&results).Error
 
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+
+	artistIDs := make([]uuid.UUID, len(results))
+	for i, r := range results {
+		artistIDs[i] = r.ID
+	}
+
+	var genres []models.ArtistGenre
+	if len(artistIDs) > 0 {
+		h.DB.Where("artist_id IN ?", artistIDs).Order("genre").Find(&genres)
+	}
+
+	byArtist := make(map[uuid.UUID][]string)
+	for _, g := range genres {
+		byArtist[g.ArtistID] = append(byArtist[g.ArtistID], g.Genre)
+	}
+	for i := range results {
+		results[i].Genres = byArtist[results[i].ID]
+		if results[i].Genres == nil {
+			results[i].Genres = []string{}
+		}
 	}
 
 	utils.RespondList(c, results)
@@ -58,6 +84,7 @@ func (h *TasteHandler) TopArtists(c *gin.Context) {
 // TopTracks GET /api/v1/me/top/tracks
 func (h *TasteHandler) TopTracks(c *gin.Context) {
 	userID := c.MustGet("userID").(uuid.UUID)
+	limit, offset := pagination(c)
 
 	type ArtistResult struct {
 		Name string `json:"name"`
@@ -87,8 +114,9 @@ func (h *TasteHandler) TopTracks(c *gin.Context) {
 		Joins("JOIN tracks ON tracks.id = user_track_events.track_id").
 		Where("user_track_events.user_id = ?", userID).
 		Group("tracks.id, tracks.name").
-		Order("total_weight DESC").
-		Limit(10).
+		Order("total_weight DESC, tracks.id").
+		Limit(limit).
+		Offset(offset).
 		Scan(&rawResults).Error
 
 	if err != nil {
@@ -324,4 +352,20 @@ func (h *TasteHandler) NewReleases(c *gin.Context) {
 	}
 
 	utils.RespondList(c, results)
+}
+
+// pagination reads ?limit= (default 10, max 50) and ?offset= (default 0).
+func pagination(c *gin.Context) (limit, offset int) {
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", "10"))
+	if err != nil || limit < 1 {
+		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	offset, err = strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if err != nil || offset < 0 {
+		offset = 0
+	}
+	return limit, offset
 }

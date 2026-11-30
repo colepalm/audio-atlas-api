@@ -255,6 +255,13 @@ type spotifyPlaylist struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	SnapshotID string `json:"snapshot_id"`
+	Images     []struct {
+		URL string `json:"url"`
+	} `json:"images"`
+	Owner struct {
+		ID          string `json:"id"`
+		DisplayName string `json:"display_name"`
+	} `json:"owner"`
 }
 
 type playlistItem struct {
@@ -302,6 +309,15 @@ func (s *SyncService) syncPlaylists(ctx context.Context) error {
 			continue
 		}
 		externalID := item.ID
+		meta := models.Playlist{Name: item.Name}
+		if len(item.Images) > 0 {
+			imageURL := item.Images[0].URL
+			meta.ImageURL = &imageURL
+		}
+		if item.Owner.ID != "" {
+			ownerID, ownerName := item.Owner.ID, item.Owner.DisplayName
+			meta.OwnerID, meta.OwnerName = &ownerID, &ownerName
+		}
 		playlist := models.Playlist{
 			UserID:     s.UserID,
 			Name:       item.Name,
@@ -310,7 +326,7 @@ func (s *SyncService) syncPlaylists(ctx context.Context) error {
 		}
 		if err := s.DB.
 			Where("external_id = ? AND user_id = ?", externalID, s.UserID).
-			Assign(models.Playlist{Name: item.Name}).
+			Assign(meta).
 			FirstOrCreate(&playlist).Error; err != nil {
 			return err
 		}
