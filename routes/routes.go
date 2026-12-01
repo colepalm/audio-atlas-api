@@ -7,6 +7,7 @@ import (
 	authHandler "audio-atlas-api/handlers/auth"
 	"audio-atlas-api/handlers/providers"
 	"audio-atlas-api/middleware"
+	"audio-atlas-api/services/ticketmaster"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,7 +23,7 @@ func SetupRoutes(cfg *config.Config) *gin.Engine {
 	healthHandler := handlers.NewHealthHandler()
 	artistHandler := handlers.NewArtistHandler(database.DB)
 	playlistHandler := handlers.NewPlaylistHandler(database.DB)
-	concertHandler := handlers.NewConcertHandler(database.DB)
+	concertHandler := handlers.NewConcertHandler(database.DB, ticketmaster.NewClient(cfg.TicketmasterAPIKey))
 	tasteHandler := handlers.NewTasteHandler(database.DB)
 
 	authMiddleware := middleware.RequireAuth([]byte(cfg.JWTSecret))

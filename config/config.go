@@ -13,6 +13,9 @@ type Config struct {
 	SpotifyRedirectURL  string
 	StateString         string
 
+	// Ticketmaster Discovery API. Optional: concerts return 503 without it.
+	TicketmasterAPIKey string
+
 	// Database
 	DatabaseURL string
 
@@ -30,6 +33,7 @@ func Load() (*Config, error) {
 		SpotifyClientSecret: os.Getenv("SPOTIFY_CLIENT_SECRET"),
 		SpotifyRedirectURL:  os.Getenv("SPOTIFY_REDIRECT_URL"),
 		StateString:         os.Getenv("STATE_STRING"),
+		TicketmasterAPIKey:  os.Getenv("TICKETMASTER_API_KEY"),
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
 		Port:                os.Getenv("PORT"),
 		JWTSecret:           os.Getenv("JWT_SECRET"),
