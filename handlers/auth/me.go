@@ -13,6 +13,7 @@ import (
 type MeResponse struct {
 	ID               uuid.UUID `json:"id"`
 	Email            string    `json:"email"`
+	Username         *string   `json:"username"`
 	Location         string    `json:"location"`
 	CreatedAt        time.Time `json:"created_at"`
 	SpotifyConnected bool      `json:"spotify_connected"`
@@ -34,6 +35,7 @@ func (h *Handler) Me(c *gin.Context) {
 	c.JSON(http.StatusOK, MeResponse{
 		ID:               user.ID,
 		Email:            user.Email,
+		Username:         user.Username,
 		Location:         user.Location,
 		CreatedAt:        user.CreatedAt,
 		SpotifyConnected: spotifyConnected,

@@ -53,6 +53,7 @@ func SetupRoutes(cfg *config.Config) *gin.Engine {
 			me.GET("/recommendations", tasteHandler.Recommendations) // based on UserArtist/genres
 			me.GET("/top/artists", tasteHandler.TopArtists)          // reads from UserArtist
 			me.GET("/top/tracks", tasteHandler.TopTracks)            // reads from SnapshotTrack
+			me.GET("/top/genres", tasteHandler.TopGenres)            // genres of the user's artists
 			me.GET("/new-releases", tasteHandler.NewReleases)        // from Event/external source
 			// TODO: me.PUT("", userHandler.Update)
 			// TODO: me.GET("/stats", statsHandler.Get)
