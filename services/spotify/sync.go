@@ -191,11 +191,13 @@ func (s *SyncService) syncTopArtists(ctx context.Context) error {
 			for _, genre := range item.Genres {
 				genres = append(genres, models.ArtistGenre{ArtistID: artistID, Genre: genre, Source: "spotify"})
 			}
+			// Spotify has no per-user play counts; score by the user's own ranking
+			// (#1 of 50 → 50). item.Popularity is global popularity, not this user's taste.
 			userArtists = append(userArtists, models.UserArtist{
 				UserID:     s.UserID,
 				ArtistID:   artistID,
 				Source:     "spotify",
-				PlayCount:  item.Popularity,
+				PlayCount:  len(res.Items) - rank,
 				LastSynced: now,
 			})
 			entries = append(entries, models.SnapshotArtist{

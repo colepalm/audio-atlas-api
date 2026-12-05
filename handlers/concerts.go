@@ -38,6 +38,25 @@ type playlistRef struct {
 	Name string    `json:"name"`
 }
 
+// Match reason types, i.e. why a show's artist is considered part of the user's taste.
+const (
+	reasonPlaylist  = "playlist"   // artist appears in one of the user's own playlists
+	reasonTopArtist = "top_artist" // artist is in user_artists, from any provider or import
+)
+
+type matchReason struct {
+	Type     string       `json:"type"`
+	Source   string       `json:"source,omitempty"`   // provider for top_artist: spotify, lastfm, upload…
+	Playlist *playlistRef `json:"playlist,omitempty"` // set for playlist reasons
+}
+
+func (r matchReason) key() string {
+	if r.Playlist != nil {
+		return r.Type + ":" + r.Playlist.ID.String()
+	}
+	return r.Type + ":" + r.Source
+}
+
 type showArtist struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -53,19 +72,19 @@ type showVenue struct {
 }
 
 type show struct {
-	ID             string        `json:"id"`
-	Artist         showArtist    `json:"artist"`
-	Venue          showVenue     `json:"venue"`
-	Date           string        `json:"date"`
-	TicketURL      string        `json:"ticketUrl,omitempty"`
-	Description    string        `json:"description,omitempty"`
-	IsFromPlaylist bool          `json:"isFromPlaylist"`
-	Playlists      []playlistRef `json:"playlists"`
+	ID           string        `json:"id"`
+	Artist       showArtist    `json:"artist"`
+	Venue        showVenue     `json:"venue"`
+	Date         string        `json:"date"`
+	TicketURL    string        `json:"ticketUrl,omitempty"`
+	Description  string        `json:"description,omitempty"`
+	IsMatch      bool          `json:"isMatch"`
+	MatchReasons []matchReason `json:"matchReasons"`
 }
 
 // GetNearby GET /api/v1/concerts?lat=&lng=&radius=
-// Returns upcoming music events near a point, with shows by artists from the
-// user's own playlists first.
+// Returns upcoming music events near a point. Shows by artists the user cares
+// about (from playlists or any taste source) come first, with the reasons they matched.
 func (h *ConcertHandler) GetNearby(c *gin.Context) {
 	userID := c.MustGet("userID").(uuid.UUID)
 
@@ -89,9 +108,9 @@ func (h *ConcertHandler) GetNearby(c *gin.Context) {
 		return
 	}
 
-	artistPlaylists, err := h.playlistArtists(userID)
+	artistReasons, err := h.tasteArtists(userID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load playlist artists"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load taste artists"})
 		return
 	}
 
@@ -108,10 +127,11 @@ func (h *ConcertHandler) GetNearby(c *gin.Context) {
 	}
 
 	// Index every name variation so "The National" matches "National", etc.
-	lookup := make(map[string][]playlistRef)
-	for name, playlists := range artistPlaylists {
+	// Different artists can share a variation, so their reasons are merged.
+	lookup := make(map[string][]matchReason)
+	for name, reasons := range artistReasons {
 		for _, v := range artistNameVariations(name) {
-			lookup[v] = playlists
+			lookup[v] = mergeReasons(lookup[v], reasons)
 		}
 	}
 
@@ -119,22 +139,22 @@ func (h *ConcertHandler) GetNearby(c *gin.Context) {
 	unmatched := make([]show, 0)
 	for _, e := range events {
 		s := show{
-			ID:          e.ID,
-			Artist:      showArtist{ID: e.ArtistID, Name: e.ArtistName, ImageURL: e.ImageURL},
-			Venue:       showVenue{ID: e.VenueID, Name: e.VenueName, City: e.City, Region: e.Region, Country: e.Country},
-			Date:        e.Date,
-			TicketURL:   e.URL,
-			Description: e.Description,
-			Playlists:   []playlistRef{},
+			ID:           e.ID,
+			Artist:       showArtist{ID: e.ArtistID, Name: e.ArtistName, ImageURL: e.ImageURL},
+			Venue:        showVenue{ID: e.VenueID, Name: e.VenueName, City: e.City, Region: e.Region, Country: e.Country},
+			Date:         e.Date,
+			TicketURL:    e.URL,
+			Description:  e.Description,
+			MatchReasons: []matchReason{},
 		}
 		for _, v := range artistNameVariations(e.ArtistName) {
-			if playlists, ok := lookup[v]; ok {
-				s.IsFromPlaylist = true
-				s.Playlists = playlists
+			if reasons, ok := lookup[v]; ok {
+				s.IsMatch = true
+				s.MatchReasons = reasons
 				break
 			}
 		}
-		if s.IsFromPlaylist {
+		if s.IsMatch {
 			matched = append(matched, s)
 		} else {
 			unmatched = append(unmatched, s)
@@ -151,37 +171,78 @@ func (h *ConcertHandler) GetNearby(c *gin.Context) {
 	utils.RespondList(c, append(matched, unmatched...))
 }
 
-// playlistArtists maps each artist name in the user's own playlists to the
-// playlists it appears in. Followed playlists are excluded.
-func (h *ConcertHandler) playlistArtists(userID uuid.UUID) (map[string][]playlistRef, error) {
-	type row struct {
+// tasteArtists maps each artist name the user cares about to the reasons why:
+// appearing in the user's own playlists (followed playlists are excluded), and
+// any user_artists row, whatever provider or import created it.
+func (h *ConcertHandler) tasteArtists(userID uuid.UUID) (map[string][]matchReason, error) {
+	result := make(map[string][]matchReason)
+
+	type playlistRow struct {
 		ArtistName   string
 		PlaylistID   uuid.UUID
 		PlaylistName string
 		OwnerID      *string
 	}
 
-	var rows []row
+	var playlistRows []playlistRow
 	if err := h.DB.Table("playlists").
 		Select("DISTINCT artists.name AS artist_name, playlists.id AS playlist_id, playlists.name AS playlist_name, playlists.owner_id").
 		Joins("JOIN playlist_tracks ON playlist_tracks.playlist_id = playlists.id").
 		Joins("JOIN track_artists ON track_artists.track_id = playlist_tracks.track_id").
 		Joins("JOIN artists ON artists.id = track_artists.artist_id").
 		Where("playlists.user_id = ?", userID).
-		Scan(&rows).Error; err != nil {
+		Scan(&playlistRows).Error; err != nil {
 		return nil, err
 	}
 
 	providerIDs := (&PlaylistHandler{DB: h.DB}).providerUserIDs(userID)
-
-	result := make(map[string][]playlistRef)
-	for _, r := range rows {
+	for _, r := range playlistRows {
 		if r.ArtistName == "" || !isOwnedBy(r.OwnerID, providerIDs) {
 			continue
 		}
-		result[r.ArtistName] = append(result[r.ArtistName], playlistRef{ID: r.PlaylistID, Name: r.PlaylistName})
+		result[r.ArtistName] = append(result[r.ArtistName], matchReason{
+			Type:     reasonPlaylist,
+			Playlist: &playlistRef{ID: r.PlaylistID, Name: r.PlaylistName},
+		})
 	}
+
+	type userArtistRow struct {
+		ArtistName string
+		Source     string
+	}
+
+	var userArtistRows []userArtistRow
+	if err := h.DB.Table("user_artists").
+		Select("artists.name AS artist_name, user_artists.source").
+		Joins("JOIN artists ON artists.id = user_artists.artist_id").
+		Where("user_artists.user_id = ?", userID).
+		Scan(&userArtistRows).Error; err != nil {
+		return nil, err
+	}
+
+	for _, r := range userArtistRows {
+		if r.ArtistName == "" {
+			continue
+		}
+		result[r.ArtistName] = append(result[r.ArtistName], matchReason{Type: reasonTopArtist, Source: r.Source})
+	}
+
 	return result, nil
+}
+
+// mergeReasons appends add to base, skipping reasons base already has.
+func mergeReasons(base, add []matchReason) []matchReason {
+	seen := make(map[string]bool, len(base))
+	for _, r := range base {
+		seen[r.key()] = true
+	}
+	for _, r := range add {
+		if !seen[r.key()] {
+			seen[r.key()] = true
+			base = append(base, r)
+		}
+	}
+	return base
 }
 
 var (
